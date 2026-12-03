@@ -1,0 +1,58 @@
+name: Update yields
+
+on:
+  schedule:
+    # Twice a day: morning after European/US publications, evening after the Bank of England and Bundesbank updates
+    - cron: '15 6 * * *'
+    - cron: '30 21 * * *'
+  push:
+    branches: [main]
+    paths: ['manual/**', 'fetch-yields.cjs', 'xlsx.cjs']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yields
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Keeps the 40 MB Bank of England archive between runs (downloaded again after 30 days)
+      - uses: actions/cache@v4
+        with:
+          path: raw
+          key: raw-${{ github.run_id }}
+          restore-keys: raw-
+
+      - name: Fetch yields
+        id: fetch
+        continue-on-error: true
+        run: node fetch-yields.cjs
+
+      - name: Commit changes
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add yields2y.csv yields2y.json
+          if git diff --cached --quiet; then echo 'No change'; exit 0; fi
+          git commit -m "Update yields $(date -u +%Y-%m-%dT%H:%MZ)"
+          git pull --rebase
+          git push
+
+      # A failed run makes GitHub email the repository owner (source down, or NZD file not uploaded for 10 days)
+      - name: Report problems
+        if: steps.fetch.outcome == 'failure'
+        run: |
+          echo '::error::A source failed or a currency is stale, see the "Fetch yields" step'
+          exit 1
