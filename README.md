@@ -31,7 +31,9 @@ The data belong to their publishers and are subject to their terms of use.
 
 The RBNZ website blocks automated downloads, so the NZD file is uploaded by hand, about once a week:
 
-1. Download the B2 daily wholesale interest rates file (`.xlsx`) from the RBNZ statistics page.
+1. Download the B2 daily file in a browser:
+   https://www.rbnz.govt.nz/-/media/project/sites/rbnz/files/statistics/series/b/b2/hb2-daily.xlsx
+   (if the link moves: https://www.rbnz.govt.nz/statistics/series/exchange-and-interest-rates/wholesale-interest-rates, daily file).
 2. Rename it with the download date, for example `hb2-daily-2026-12-03.xlsx`.
 3. On GitHub, open the `manual/` folder, choose **Add file › Upload files**, drop the file and commit.
 
