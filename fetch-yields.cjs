@@ -56,8 +56,8 @@ const sources = {
     return text.split(/\r?\n/).map((l) => l.split(',')).filter(([d, v]) => /^\d{4}-\d\d-\d\d$/.test(d) && num(v) !== null).map(([d, v]) => [d, num(v)]);
   },
   async GBP() {
-    const out = [];
     const take = (zip) => {
+      const out = [];
       for (const [name, read] of unzip(zip)) {
         if (!/Nominal daily/i.test(name)) continue;
         // Archives ending before 2005 are not needed (and have a different layout)
@@ -70,10 +70,21 @@ const sources = {
         if (col < 0) throw new Error(`GBP: no 2-year column in ${name}`);
         for (const r of sheet.rows) if (r && r[0] > 30000 && r[0] < 70000 && num(r[col]) !== null) out.push([excelDate(r[0]), num(r[col])]);
       }
+      return out;
     };
-    take(await download('boe-nominal-history.zip', 'https://www.bankofengland.co.uk/-/media/boe/files/statistics/yield-curves/glcnominalddata.zip', 30));
-    take(await download('boe-latest.zip', 'https://www.bankofengland.co.uk/-/media/boe/files/statistics/yield-curves/latest-yield-curve-data.zip'));
-    return out;
+    const HISTORY = 'https://www.bankofengland.co.uk/-/media/boe/files/statistics/yield-curves/glcnominalddata.zip';
+    const latest = take(await download('boe-latest.zip', 'https://www.bankofengland.co.uk/-/media/boe/files/statistics/yield-curves/latest-yield-curve-data.zip'));
+    let history = take(await download('boe-nominal-history.zip', HISTORY, 30));
+    // The latest file only holds the current month: when the cached archive does not reach it, download the archive again
+    const gapDays = (later, earlier) => (Date.parse(later) - Date.parse(earlier)) / 86400000;
+    const lastOf = (rows) => rows.reduce((m, [d]) => (d > m ? d : m), '');
+    const firstOf = (rows) => rows.reduce((m, [d]) => (d < m ? d : m), '9999-12-31');
+    if (latest.length && gapDays(firstOf(latest), lastOf(history)) > 5) {
+      console.log(`GBP: archive ends ${lastOf(history)}, latest file starts ${firstOf(latest)}: downloading the archive again`);
+      history = take(await download('boe-nominal-history.zip', HISTORY));
+      if (gapDays(firstOf(latest), lastOf(history)) > 5) throw new Error(`GBP: gap between archive (${lastOf(history)}) and latest file (${firstOf(latest)})`);
+    }
+    return [...history, ...latest];
   },
   async CAD() {
     const json = JSON.parse((await download('boc-2y.json', `https://www.bankofcanada.ca/valet/observations/BD.CDN.2YR.DQ.YLD/json?start_date=${START}`)).toString('utf8'));
