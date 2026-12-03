@@ -8,7 +8,7 @@
 //   raw/                 downloaded files (the 40 MB Bank of England archive is only downloaded again after 30 days).
 // Sources: USD FRED DGS2 · EUR Bundesbank (2-year Bund, Svensson) · GBP Bank of England (nominal spot curve, 2 years)
 //          CAD Bank of Canada Valet (2-year benchmark) · AUD RBA F2 (since 2013-09) · JPY Ministry of Finance
-//          CHF SNB rendeiduebd (published monthly) · NZD RBNZ B2 daily file, downloaded by hand into manual/
+//          CHF SNB rendeiduebd (published monthly) · NZD RBNZ B2 daily close file, downloaded by hand into manual/
 //          (the RBNZ site blocks automated downloads).
 // --backfill: TradingView-style json { CUR: [[epoch s, close]] } used before the first official value (local use only).
 // Exit code 1 when a source fails or when a checked currency's last value is older than its MAX_AGE.
@@ -98,42 +98,28 @@ const sources = {
     return text.split(/\r?\n/).map((l) => l.split(',')).filter((c) => /^\d\d-[A-Z][a-z]{2}-\d{4}$/.test(c[0]) && num(c[col]) !== null)
       .map((c) => { const [d, m, y] = c[0].split('-'); return [iso(y, MONTHS[m], d), num(c[col])]; });
   },
-  // NZD: most recent .xlsx of --nzd=<file or dir> (default manual/). Column = header containing "government" and "2 year"
-  // in the first rows.
+  // NZD: --nzd=<file or dir> (default manual/). Among the .xlsx files, the one whose data goes furthest is used, whatever its
+  // name or file time (a git checkout gives every file the same time)
   async NZD() {
     const source = arg('nzd', path.join(__dirname, 'manual'));
-    if (!fs.existsSync(source)) throw new Error(`no RBNZ file: put the B2 daily .xlsx in ${source}`);
-    const file = fs.statSync(source).isDirectory()
-      ? fs.readdirSync(source).filter((f) => /\.xlsx$/i.test(f)).map((f) => path.join(source, f))
-        .sort((a, b) => fileDate(b) - fileDate(a) || (a < b ? 1 : -1))[0]
-      : source;
-    if (!file) throw new Error(`no .xlsx RBNZ file in ${source}`);
-    const out = [], seen = [];
-    for (const sheet of readXlsx(fs.readFileSync(file)).sheets) {
-      const head = sheet.rows.slice(0, 15);
-      const width = Math.max(0, ...head.map((r) => (r ? r.length : 0)));
-      let col = -1;
-      for (let c = 1; c < width && col < 0; c++) {
-        const text = head.map((r) => (r && typeof r[c] === 'string' ? r[c] : '')).join(' ');
-        if (text.trim()) seen.push(`${sheet.name}[${c}]: ${text.replace(/\s+/g, ' ').slice(0, 90)}`);
-        if (/(government|govt)/i.test(text) && /\b2[- ]?(year|yr)/i.test(text) && !/(swap|bill|inflation|indexed)/i.test(text)) col = c;
-      }
-      if (col < 0) continue;
-      for (const r of sheet.rows) {
-        if (!r || num(r[col]) === null) continue;
-        let d = null;
-        if (typeof r[0] === 'number' && r[0] > 30000 && r[0] < 70000) d = excelDate(r[0]);
-        else if (typeof r[0] === 'string') {
-          const m = r[0].trim().match(/^(\d{1,2})[/-]([A-Za-z]{3}|\d{1,2})[/-](\d{4})$/);
-          if (m) d = iso(m[3], MONTHS[m[2]] ?? Number(m[2]), m[1]);
-        }
-        if (d) out.push([d, num(r[col])]);
-      }
-      if (out.length) break;
+    if (!fs.existsSync(source)) throw new Error(`no RBNZ file: put the B2 daily close .xlsx in ${source}`);
+    const files = fs.statSync(source).isDirectory()
+      ? fs.readdirSync(source).filter((f) => /\.xlsx$/i.test(f) && !f.startsWith('~$')).sort().map((f) => path.join(source, f))
+      : [source];
+    if (!files.length) throw new Error(`no .xlsx RBNZ file in ${source}`);
+    let best = null;
+    const errors = [];
+    for (const file of files) {
+      try {
+        const rows = readNzd(file);
+        const last = rows.reduce((m, [d]) => (d > m ? d : m), '');
+        if (!best || last > best.last) best = { file, rows, last };
+      } catch (error) { errors.push(error.message); }
     }
-    if (!out.length) throw new Error(`NZD: no 2-year government bond column found in ${path.basename(file)}; headers seen:\n  ${seen.slice(0, 40).join('\n  ')}`);
-    console.log(`NZD: read ${path.basename(file)}`);
-    return out;
+    for (const message of errors) console.error(`NZD: file skipped: ${message}`);
+    if (!best) throw new Error('no readable RBNZ file');
+    console.log(`NZD: read ${path.basename(best.file)} (up to ${best.last})`);
+    return best.rows;
   },
   async JPY() {
     const out = [];
@@ -152,11 +138,35 @@ const sources = {
   },
 };
 
-// Manual files: newest by the date in the file name (YYYY-MM-DD or YYYYMMDD), else by modification time.
-// In a git checkout every file has the checkout time, so name the uploads with their date.
-function fileDate(file) {
-  const m = path.basename(file).match(/(\d{4})-?(\d\d)-?(\d\d)/);
-  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : fs.statSync(file).mtimeMs;
+// RBNZ workbook: column whose header (first rows) contains "government" and "2 year". The RBNZ writes 0 on some days without
+// a quote (2019-08-26, 2021-03-01 in the file of August 2025): not a yield, dropped
+function readNzd(file) {
+  const out = [], seen = [];
+  for (const sheet of readXlsx(fs.readFileSync(file)).sheets) {
+    const head = sheet.rows.slice(0, 15);
+    const width = Math.max(0, ...head.map((r) => (r ? r.length : 0)));
+    let col = -1;
+    for (let c = 1; c < width && col < 0; c++) {
+      const text = head.map((r) => (r && typeof r[c] === 'string' ? r[c] : '')).join(' ');
+      if (text.trim()) seen.push(`${sheet.name}[${c}]: ${text.replace(/\s+/g, ' ').slice(0, 90)}`);
+      if (/(government|govt)/i.test(text) && /\b2[- ]?(year|yr)/i.test(text) && !/(swap|bill|inflation|indexed)/i.test(text)) col = c;
+    }
+    if (col < 0) continue;
+    for (const r of sheet.rows) {
+      const value = r ? num(r[col]) : null;
+      if (value === null || value === 0) continue;
+      let d = null;
+      if (typeof r[0] === 'number' && r[0] > 30000 && r[0] < 70000) d = excelDate(r[0]);
+      else if (typeof r[0] === 'string') {
+        const m = r[0].trim().match(/^(\d{1,2})[/-]([A-Za-z]{3}|\d{1,2})[/-](\d{4})$/);
+        if (m) d = iso(m[3], MONTHS[m[2]] ?? Number(m[2]), m[1]);
+      }
+      if (d) out.push([d, value]);
+    }
+    if (out.length) break;
+  }
+  if (!out.length) throw new Error(`no 2-year government bond column found in ${path.basename(file)}; headers seen:\n  ${seen.slice(0, 40).join('\n  ')}`);
+  return out;
 }
 
 // TradingView (TVC:xx02Y D1): the timestamp is the session open, the observation date is that of t + 12 h in UTC

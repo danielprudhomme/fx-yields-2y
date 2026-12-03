@@ -1,6 +1,5 @@
 # Manual RBNZ files
 
-Download the B2 daily file in a browser:
-https://www.rbnz.govt.nz/-/media/project/sites/rbnz/files/statistics/series/b/b2/hb2-daily.xlsx
-
-Upload it here, named with its download date (for example `hb2-daily-2026-12-03.xlsx`). See the main README.
+Download **B2 Daily close (2018-current)** from
+https://www.rbnz.govt.nz/statistics/series/exchange-and-interest-rates/wholesale-interest-rates and upload it here.
+Any file name works. See the main README.
